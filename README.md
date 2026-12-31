@@ -157,3 +157,8 @@ tests           automated tests
 - **Trademarks:** Adobe is either a registered trademark or a trademark of Adobe in the United States and/or other countries.
   The name is used only to identify the company studied.
 - **Not investment advice.**
+
+## Licence
+
+The original code and documentation in this project are available under the [MIT License](LICENSE), © 2026 Ritvij Tripathi. It
+does not cover SEC data, quotations from Adobe's documents or Adobe's trademarks, which remain subject to their owners' terms.
