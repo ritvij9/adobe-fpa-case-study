@@ -3,7 +3,8 @@
 A public-company FP&A case study built on Adobe Inc.'s financial disclosures. It is independent and
 not affiliated with Adobe. This stage loads SEC data into PostgreSQL, traces every value to the filing
 it came from, and refuses to publish results that do not reconcile. It then builds a modelled planning
-baseline for each year and compares it with reported results.
+baseline for each year and compares it with reported results, and backtests forecasting methods to produce a
+modelled FY2027 forecast.
 
 | Period | Role | Source |
 |---|---|---|
@@ -35,6 +36,8 @@ fingerprint is identical whenever the results are.
 - `mart`: views for analysis (`financial_fact`, `quarterly`, `annual`, `segment_annual`,
   `operating_income_ex_termination_fee`, `budget_vs_actual`, `operating_income_bridge`, `guidance_comparison`).
 - `plan`: the modelled baseline, its assumptions and every input behind them. Rebuilt on each run.
+- `forecast`: backtest origins, what each could see, predictions, accuracy, method selection and the FY2027
+  forecast. Rebuilt on each run.
 
 Selection and derivation rules are documented at the top of `sql/03_transform.sql`.
 
@@ -82,6 +85,43 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
   excluded the planned Semrush acquisition, and whether actual FY2026 revenue includes any Semrush revenue has not
   yet been verified.
 
+## Forecasting
+
+**The forecasts are modelled. They are not Adobe forecasts or guidance.**
+
+- **Frozen specification:** `src/adobe_fpa/forecast_spec.py` was fixed before the full backtest, and its hash is stored with
+  the results. An earlier exploratory check on FY2019–FY2025 informed the candidate list, so the backtest is a
+  selection exercise, not a blind trial.
+- **Targets:** revenue, and operating income excluding the Figma termination fee. Reported operating income and the fee
+  stay visible beside the adjusted series. All series are modelled per week.
+- **Backtest:** 13 origins, Q4 FY2021 to Q4 FY2024, each forecasting four quarters. An origin sees only facts filed by the
+  date its latest quarter's 10-Q or 10-K was filed.
+- **Error measures** (F forecast, A actual, in dollars):
+  - WAPE = sum of |F − A| ÷ sum of |A|, over all origin and horizon pairs.
+  - Signed bias = sum of (F − A) ÷ sum of |A|. Positive means forecasts were too high.
+  - Horizon errors use only the forecasts one, two, three or four quarters ahead.
+  - Four-quarter errors sum each origin's four quarters first, so errors within a year can offset.
+- **Selection:** lowest backtest WAPE; the simplest method within 0.25 points wins; it must beat the seasonal naive benchmark.
+- **Invalid forecasts:** too little history, no convergence, or implausible or unstable seasonal estimates leave the forecast
+  blank with a reason. One in the backtest disqualifies the method. Nothing is substituted.
+- **FY2026 test:** run after selection, for the chosen method and the benchmark only. It never changes the choice. Its results
+  were already public and are unaudited until the 10-K.
+- **FY2027 forecast:** prepared as of December 9, 2026, the date of Adobe's earnings release, and trained on Q1 FY2019 to
+  Q4 FY2026 as known on that date. **FY2027 had already started on November 28, 2026, so this is not a pre-year-start
+  forecast.** No FY2027 results are used. This differs from the planning baselines, whose cutoff is the day before the year.
+- **FY2027 calendar:** November 28, 2026 to December 3, 2027: 53 weeks, with 14 in Q1. Weekly forecasts are multiplied by
+  the weeks in each quarter.
+- **Historical error ranges:** built from the selected method's 13 backtest origins, separately for each target.
+  - Quarterly: for the forecast h quarters ahead, take actual ÷ forecast for the 13 backtest forecasts made h quarters
+    ahead. The range is the FY2027 quarter's forecast × the smallest ratio, to the same forecast × the largest.
+    Q1 uses h = 1 and Q4 uses h = 4.
+  - Annual: for each origin, sum the four actual quarters and divide by the sum of the four forecasts, giving 13 ratios.
+    The range is the FY2027 total × the smallest ratio, to the total × the largest. It is not the sum of the quarterly
+    ranges, because errors within a year can offset.
+  - Example: the 13 annual revenue ratios run from 0.9615 to 1.0118, so a forecast of $29,433M gives $28,299M to $29,780M.
+  - The backtests overlap: neighbouring origins share up to three of their four quarters, so they are not 13 independent
+    results. **These are historical error ranges, not confidence intervals**, and carry no stated probability.
+
 ## When the FY2026 10-K is filed
 
 1. Run the pipeline. API values from the 10-K replace the release values and become audited. Differences from
@@ -89,3 +129,6 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
 2. The run also reports `amortization_to_transcribe`. Add the "Amortization of intangibles" line from the 10-K
    income statement to `data/curated/opex_amortization.csv`, with its accession number, date and URL.
 3. Run again. The warning clears, and the expense components must still add up to the reported total.
+
+The FY2026 test and FY2027 forecast then use the 10-K figures and its filing date, so they may change slightly. The
+method selection cannot.

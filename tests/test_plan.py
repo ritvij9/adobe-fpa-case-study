@@ -152,7 +152,7 @@ def test_baseline_is_always_labelled_as_modelled(cur):
     assert cur.fetchone()[0] == 0
 
 
-def test_planning_is_identical_after_a_rebuild_from_empty(conn, payload):
-    before = pipeline.plan_fingerprint(conn)
+def test_planning_and_forecasts_are_identical_after_a_rebuild_from_empty(conn, payload):
+    before = pipeline.plan_fingerprint(conn), pipeline.forecast_fingerprint(conn)
     pipeline.run(conn, payload, rebuild=True)
-    assert pipeline.plan_fingerprint(conn) == before
+    assert (pipeline.plan_fingerprint(conn), pipeline.forecast_fingerprint(conn)) == before

@@ -9,7 +9,7 @@ import psycopg2
 from dotenv import load_dotenv
 from psycopg2.extras import execute_values
 
-from . import __version__, ingest
+from . import __version__, forecast, ingest
 
 SQL_DIR = ingest.ROOT / "sql"
 
@@ -54,12 +54,20 @@ def plan(cur) -> None:
     raise_failures(cur, "plan.dq_result")
 
 
+def make_forecasts(cur) -> None:
+    """Rebuild the backtest, method selection, FY2026 test and FY2027 forecast."""
+    execute_file(cur, "08_forecast.sql")
+    forecast.build(cur)
+    execute_file(cur, "09_forecast_checks.sql")
+    raise_failures(cur, "forecast.dq_result")
+
+
 def run(conn, payload: Path, rebuild: bool = False) -> int:
     """Run every step in the caller's transaction and return the number of new raw facts."""
     content = payload.read_bytes()
     with conn.cursor() as cur:
         if rebuild:
-            cur.execute("DROP SCHEMA IF EXISTS mart, plan, core, raw CASCADE")
+            cur.execute("DROP SCHEMA IF EXISTS mart, forecast, plan, core, raw CASCADE")
         execute_file(cur, "01_raw.sql")
         execute_file(cur, "02_core.sql")
         cur.execute("""INSERT INTO raw.ingestion_run (pipeline_version, payload_sha256, payload_url)
@@ -75,6 +83,7 @@ def run(conn, payload: Path, rebuild: bool = False) -> int:
 
         transform(cur)
         plan(cur)
+        make_forecasts(cur)
         cur.execute("UPDATE raw.ingestion_run SET finished_at = clock_timestamp(), facts_added = %s WHERE run_id = %s",
                     (added, run_id))
     return added
@@ -113,6 +122,16 @@ def plan_fingerprint(conn) -> str:
     ])
 
 
+def forecast_fingerprint(conn) -> str:
+    """Hash of every forecast, the selection and the accuracy measures."""
+    return hash_queries(conn, [
+        """SELECT origin_id, target, method, horizon, round(forecast_usd_m, 3), invalid_reason
+           FROM forecast.prediction ORDER BY 1, 2, 3, 4""",
+        "SELECT target, method, selected, decision FROM forecast.selection ORDER BY 1, 2",
+        "SELECT purpose, target, method, scope, n, round(wape, 6), round(signed_bias, 6) FROM forecast.accuracy ORDER BY 1, 2, 3, 4",
+    ])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="use the latest stored SEC payload")
@@ -132,8 +151,16 @@ def main() -> int:
                 print("review:", *warning)
             cur.execute("SELECT count(*) FROM plan.dq_result")
             plan_checks = cur.fetchone()[0]
+            cur.execute("SELECT status, count(*) FROM forecast.dq_result GROUP BY 1 ORDER BY 1")
+            forecast_checks = ", ".join(f"{n} {s}" for s, n in cur.fetchall())
+            cur.execute("""SELECT DISTINCT o.purpose, p.target, p.method, p.invalid_reason FROM forecast.prediction p
+                           JOIN forecast.run_origin o USING (origin_id)
+                           WHERE p.invalid_reason IS NOT NULL ORDER BY 1, 2, 3, 4""")
+            for invalid in cur.fetchall():
+                print("invalid forecast:", *invalid)
         print(f"raw facts added: {added}\nchecks: {checks}\nresult fingerprint: {fingerprint(conn)}")
         print(f"planning checks: {plan_checks} pass\nplanning fingerprint: {plan_fingerprint(conn)}")
+        print(f"forecast checks: {forecast_checks}\nforecast fingerprint: {forecast_fingerprint(conn)}")
         return 0
     except (DataQualityError, ingest.IngestionError) as error:
         print(error, file=sys.stderr)
