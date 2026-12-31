@@ -1,7 +1,7 @@
 [project]
 name = "adobe-fpa"
 version = "0.1.0"
-description = "Public-company FP&A case study: Adobe financial data foundation"
+description = "Public-company FP&A case study: Adobe planning, forecasting, scenarios and executive report"
 requires-python = ">=3.12"
 dependencies = [
     "psycopg2-binary>=2.9.12",

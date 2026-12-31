@@ -1,10 +1,12 @@
-# Adobe FP&A Case Study: Data Foundation
+# Adobe FP&A Case Study
 
 A public-company FP&A case study built on Adobe Inc.'s financial disclosures. It is independent and
-not affiliated with Adobe. This stage loads SEC data into PostgreSQL, traces every value to the filing
+not affiliated with Adobe. It loads SEC data into PostgreSQL, traces every value to the filing
 it came from, and refuses to publish results that do not reconcile. It then builds a modelled planning
 baseline for each year and compares it with reported results, and backtests forecasting methods to produce a
-modelled FY2027 forecast with scenarios and sensitivities.
+modelled FY2027 forecast with scenarios and sensitivities. An executive report brings the results together.
+
+**Start here: [the report (PDF)](reports/adobe_fpa_report.pdf)**, or open `reports/adobe_fpa_report.html` in a browser.
 
 | Period | Role | Source |
 |---|---|---|
@@ -21,7 +23,8 @@ Put `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` in `.env`. Optio
 uv run python -m adobe_fpa.pipeline              # fetch from SEC, load, transform, check
 uv run python -m adobe_fpa.pipeline --offline    # reuse the latest stored SEC response
 uv run python -m adobe_fpa.pipeline --rebuild    # drop the project's schemas and start from empty
-uv run pytest                                    # needs one completed run; changes nothing
+uv run python -m adobe_fpa.report                # write the report (HTML and PDF) from the database
+uv run pytest                                    # needs a completed run and report; changes nothing
 ```
 
 Each run is one transaction: if any check fails, the previous results stay in place. The printed
@@ -82,9 +85,9 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
 - **Low confidence:** operating cash flow and capital expenditure. The FY2025 cash flow baseline is also pulled down
   by the weak Q1 FY2024 in its base, the quarter of the $1 billion Figma fee.
 - **Adobe's targets:** annual revenue targets in `data/guidance` were issued after each cutoff. They are shown for
-  comparison and never feed the baseline. **The FY2026 comparison is provisional:** the target
-  excluded the planned Semrush acquisition, and whether actual FY2026 revenue includes any Semrush revenue has not
-  yet been verified.
+  comparison and never feed the baseline. **The FY2026 comparison is not like for like:** the first
+  target excluded Semrush, but reported revenue includes it from April 28, 2026. Adobe has not disclosed the full
+  amount. The report covers what is known and what is not.
 
 ## Forecasting
 
@@ -158,6 +161,24 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
     is the modelled FY2027 effect of carrying those charges through the base cost allocation: $206M × base FY2027 revenue ÷
     FY2026 revenue.
 
+## Executive report
+
+`reports/adobe_fpa_report.html` is the canonical report. It is one self-contained file that works offline. The PDF is a copy
+for reading and sharing.
+
+- **Figures** come from read-only queries. Each is labelled reported (with its audit status), derived, modelled or Adobe
+  target. Totals, growth and bridges are recalculated before anything is written; a mismatch stops the run.
+- **Explanations** rest on `data/evidence/report_evidence.csv`: the source, date, section, page, quote and the claim it
+  supports. A variance is *fully explained in amount* only if charges Adobe disclosed for that line cover it. It is
+  *partially explained* if they cover part of it or Adobe names a driver, which compares with the prior year and not with
+  the baseline. Otherwise it is *not explained*.
+- **Findings** are hypotheses with stated conditions. If the data changes and a condition fails, the finding and any
+  recommendation resting on it are withheld, and the report says so.
+- **PDF:** Microsoft Edge prints the HTML in headless mode with a temporary profile. Set `EDGE_PATH` if Edge is not in its
+  usual folder, or use `--html` to skip the PDF. Both files carry the same report ID. The HTML is identical on every run
+  with the same data; the PDF's bytes can differ because it holds a creation time. The PDF test needs `pdftotext`, which
+  comes with Git for Windows, and is skipped without it.
+
 ## When the FY2026 10-K is filed
 
 1. Run the pipeline. API values from the 10-K replace the release values and become audited. Differences from
@@ -165,6 +186,7 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
 2. The run also reports `amortization_to_transcribe`. Add the "Amortization of intangibles" line from the 10-K
    income statement to `data/curated/opex_amortization.csv`, with its accession number, date and URL.
 3. Run again. The warning clears, and the expense components must still add up to the reported total.
+4. Run the report again. Read the findings and evidence, because some explanations may need the 10-K as their source.
 
 The FY2026 test and FY2027 forecast then use the 10-K figures and its filing date, so they may change slightly. The
 method selection cannot.
