@@ -62,12 +62,22 @@ def make_forecasts(cur) -> None:
     raise_failures(cur, "forecast.dq_result")
 
 
+def make_scenarios(cur) -> None:
+    """Rebuild the FY2027 scenarios, sensitivities and break-evens. Skipped if the forecast itself is blank."""
+    cur.execute("SELECT count(*) FROM forecast.fy2027_forecast WHERE forecast_usd_m IS NULL")
+    if cur.fetchone()[0]:
+        cur.execute("DROP SCHEMA IF EXISTS scenario CASCADE")
+        return
+    execute_file(cur, "10_scenario.sql")
+    raise_failures(cur, "scenario.dq_result")
+
+
 def run(conn, payload: Path, rebuild: bool = False) -> int:
     """Run every step in the caller's transaction and return the number of new raw facts."""
     content = payload.read_bytes()
     with conn.cursor() as cur:
         if rebuild:
-            cur.execute("DROP SCHEMA IF EXISTS mart, forecast, plan, core, raw CASCADE")
+            cur.execute("DROP SCHEMA IF EXISTS mart, scenario, forecast, plan, core, raw CASCADE")
         execute_file(cur, "01_raw.sql")
         execute_file(cur, "02_core.sql")
         cur.execute("""INSERT INTO raw.ingestion_run (pipeline_version, payload_sha256, payload_url)
@@ -84,6 +94,7 @@ def run(conn, payload: Path, rebuild: bool = False) -> int:
         transform(cur)
         plan(cur)
         make_forecasts(cur)
+        make_scenarios(cur)
         cur.execute("UPDATE raw.ingestion_run SET finished_at = clock_timestamp(), facts_added = %s WHERE run_id = %s",
                     (added, run_id))
     return added
@@ -132,6 +143,16 @@ def forecast_fingerprint(conn) -> str:
     ])
 
 
+def scenario_fingerprint(conn) -> str:
+    """Hash of every scenario, sensitivity and break-even result."""
+    return hash_queries(conn, [
+        "SELECT scenario, period_type, round(revenue, 4), round(operating_income, 4) FROM scenario.scenario_line ORDER BY 1, 2",
+        "SELECT driver, change, round(income_effect, 4), effect_rank FROM scenario.sensitivity ORDER BY 1, 2",
+        "SELECT growth, opex_flex, round(operating_income, 4) FROM scenario.sensitivity_grid ORDER BY 1, 2",
+        "SELECT target, opex_flex, round(break_even_growth, 8) FROM scenario.break_even ORDER BY 1, 2",
+    ])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="use the latest stored SEC payload")
@@ -161,6 +182,13 @@ def main() -> int:
         print(f"raw facts added: {added}\nchecks: {checks}\nresult fingerprint: {fingerprint(conn)}")
         print(f"planning checks: {plan_checks} pass\nplanning fingerprint: {plan_fingerprint(conn)}")
         print(f"forecast checks: {forecast_checks}\nforecast fingerprint: {forecast_fingerprint(conn)}")
+        with conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('scenario.dq_result')")
+            if cur.fetchone()[0] is None:
+                print("scenarios skipped: the FY2027 forecast is invalid")
+            else:
+                cur.execute("SELECT count(*) FROM scenario.dq_result")
+                print(f"scenario checks: {cur.fetchone()[0]} pass\nscenario fingerprint: {scenario_fingerprint(conn)}")
         return 0
     except (DataQualityError, ingest.IngestionError) as error:
         print(error, file=sys.stderr)

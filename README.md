@@ -4,7 +4,7 @@ A public-company FP&A case study built on Adobe Inc.'s financial disclosures. It
 not affiliated with Adobe. This stage loads SEC data into PostgreSQL, traces every value to the filing
 it came from, and refuses to publish results that do not reconcile. It then builds a modelled planning
 baseline for each year and compares it with reported results, and backtests forecasting methods to produce a
-modelled FY2027 forecast.
+modelled FY2027 forecast with scenarios and sensitivities.
 
 | Period | Role | Source |
 |---|---|---|
@@ -38,6 +38,7 @@ fingerprint is identical whenever the results are.
 - `plan`: the modelled baseline, its assumptions and every input behind them. Rebuilt on each run.
 - `forecast`: backtest origins, what each could see, predictions, accuracy, method selection and the FY2027
   forecast. Rebuilt on each run.
+- `scenario`: FY2027 scenarios, sensitivities and break-even growth. Rebuilt on each run.
 
 Selection and derivation rules are documented at the top of `sql/03_transform.sql`.
 
@@ -121,6 +122,41 @@ demonstrate planning analysis; they say nothing about Adobe's performance agains
   - Example: the 13 annual revenue ratios run from 0.9615 to 1.0118, so a forecast of $29,433M gives $28,299M to $29,780M.
   - The backtests overlap: neighbouring origins share up to three of their four quarters, so they are not 13 independent
     results. **These are historical error ranges, not confidence intervals**, and carry no stated probability.
+
+## Scenarios and sensitivity
+
+**These are modelled scenarios. They are not Adobe forecasts or guidance, and no probabilities are implied.**
+
+- **Operating income** is adjusted operating income: reported (GAAP) operating income plus the Figma termination fee. No fee
+  exists in FY2026 or FY2027, so for those years it equals GAAP operating income.
+- **Growth** is per week: FY2027 revenue = FY2026 revenue ÷ 52 × (1 + growth) × 53. Every quarter moves by the same
+  percentage as the year.
+- **Scenarios**, defined before the results were analysed:
+  - Base: the forecast above, unchanged and never recalibrated to guidance.
+  - Upside: FY2026's growth continues.
+  - Downside: FY2026's growth less the largest one-year slowdown since FY2020.
+  - Guidance-aligned: revenue at the midpoint of Adobe's FY2027 target.
+- **Base costs:** the forecast's total cost is split across lines in proportion to FY2026 costs.
+- **Cost behaviour:** with k = case revenue ÷ base revenue and operating expense flex f:
+  - Cost of revenue = base × k. It always follows revenue in full, and f never applies to it, so it moves only once.
+  - R&D, S&M and G&A = base × (1 + f × (k − 1)). At f = 0% they stay at base dollars. At 25%, 50% and 100% they move by
+    that share of the percentage change in revenue. The scenarios use f = 0%.
+  - Amortization = base. It never flexes.
+- **One-point sensitivities**, one driver at a time with f = 0%:
+  - Growth: 8.4% becomes 9.4% or 7.4%. Revenue and cost of revenue move.
+  - Cost share: a line's cost ÷ revenue rises or falls by one point, for example 27.4% to 28.4%. Revenue stays at base.
+  - Drivers are ranked by absolute dollar effect on operating income. Equal shifts in cost shares tie by construction, so
+    the largest yearly move each driver has actually made is shown beside them.
+- **Break-even growth** is solved from the same model at each flex setting, for FY2026 operating income and for FY2026
+  operating margin. Income is matched per week (53-week equivalent) and also in total dollars, because FY2027 has an extra
+  week. The margin break-even equals base growth at every flex setting, because the base forecast assumes FY2026's margin.
+- **Adobe's 35.5% margin target** is GAAP, so the numerator definition matches. The content differs: FY2026 includes $206M of
+  goodwill impairment, loss contingency and restructuring charges, which have no line in Adobe's FY2027 target
+  reconciliation. They remain in the base cost shares. `scenario.guidance_margin_comparison` shows the gap with and
+  without them.
+  - $206M is the total of the FY2026 charges Adobe reported. The approximately $228M in that view is not an Adobe figure. It
+    is the modelled FY2027 effect of carrying those charges through the base cost allocation: $206M × base FY2027 revenue ÷
+    FY2026 revenue.
 
 ## When the FY2026 10-K is filed
 
