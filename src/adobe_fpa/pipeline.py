@@ -7,6 +7,7 @@ from pathlib import Path
 
 import psycopg2
 from dotenv import load_dotenv
+from psycopg2.extras import execute_values
 
 from . import __version__, ingest
 
@@ -27,16 +28,30 @@ def execute_file(cur, name: str) -> None:
     cur.execute((SQL_DIR / name).read_text(encoding="utf-8"))
 
 
+def raise_failures(cur, table: str) -> None:
+    cur.execute(f"SELECT check_name, subject, expected, actual FROM {table} WHERE status = 'fail' ORDER BY 1, 2")
+    if failures := cur.fetchall():
+        lines = "\n".join(f"  {c}: {s} expected={e} actual={a}" for c, s, e, a in failures)
+        raise DataQualityError(f"{len(failures)} check(s) failed; nothing was changed:\n{lines}")
+
+
 def transform(cur) -> None:
     """Rebuild selected facts, checks and views from raw. Expects a freshly created core schema."""
     execute_file(cur, "03_transform.sql")
     execute_file(cur, "04_checks.sql")
-    cur.execute("""SELECT check_name, subject, expected, actual, detail
-                   FROM core.dq_result WHERE status = 'fail' ORDER BY 1, 2""")
-    if failures := cur.fetchall():
-        lines = "\n".join(f"  {c}: {s} expected={e} actual={a} {d or ''}" for c, s, e, a, d in failures)
-        raise DataQualityError(f"{len(failures)} check(s) failed; nothing was changed:\n{lines}")
+    raise_failures(cur, "core.dq_result")
     execute_file(cur, "05_mart.sql")
+
+
+def plan(cur) -> None:
+    """Rebuild the modelled baseline and the variance views from the transformed facts."""
+    try:
+        execute_file(cur, "06_plan.sql")
+    except psycopg2.errors.NotNullViolation as error:
+        raise DataQualityError(f"A baseline input is missing; nothing was changed:\n  {error}") from error
+    execute_values(cur, "INSERT INTO plan.external_guidance VALUES %s", ingest.read_guidance())
+    execute_file(cur, "07_variance.sql")
+    raise_failures(cur, "plan.dq_result")
 
 
 def run(conn, payload: Path, rebuild: bool = False) -> int:
@@ -44,7 +59,7 @@ def run(conn, payload: Path, rebuild: bool = False) -> int:
     content = payload.read_bytes()
     with conn.cursor() as cur:
         if rebuild:
-            cur.execute("DROP SCHEMA IF EXISTS mart, core, raw CASCADE")
+            cur.execute("DROP SCHEMA IF EXISTS mart, plan, core, raw CASCADE")
         execute_file(cur, "01_raw.sql")
         execute_file(cur, "02_core.sql")
         cur.execute("""INSERT INTO raw.ingestion_run (pipeline_version, payload_sha256, payload_url)
@@ -59,20 +74,13 @@ def run(conn, payload: Path, rebuild: bool = False) -> int:
         added = ingest.load(cur, filings + curated[0], facts + curated[1])
 
         transform(cur)
+        plan(cur)
         cur.execute("UPDATE raw.ingestion_run SET finished_at = clock_timestamp(), facts_added = %s WHERE run_id = %s",
                     (added, run_id))
     return added
 
 
-def fingerprint(conn) -> str:
-    """Hash of all analytical results, using natural keys so it is stable across rebuilds."""
-    queries = [
-        """SELECT metric_code, fiscal_year, period_type, trim_scale(value_usd_m), source_status, audit_status,
-                  selection_reason, version_count, sources FROM mart.financial_fact ORDER BY 1, 2, 3""",
-        """SELECT basis, fiscal_year, segment, trim_scale(revenue), trim_scale(cost_of_revenue),
-                  trim_scale(gross_profit) FROM mart.segment_annual ORDER BY 1, 2, 3""",
-        "SELECT check_name, subject, status FROM core.dq_result ORDER BY 1, 2",
-    ]
+def hash_queries(conn, queries: list[str]) -> str:
     digest = hashlib.sha256()
     with conn.cursor() as cur:
         for query in queries:
@@ -80,6 +88,29 @@ def fingerprint(conn) -> str:
             for row in cur:
                 digest.update(repr(tuple(None if v is None else str(v) for v in row)).encode())
     return digest.hexdigest()
+
+
+def fingerprint(conn) -> str:
+    """Hash of the data foundation's results, using natural keys so it is stable across rebuilds."""
+    return hash_queries(conn, [
+        """SELECT metric_code, fiscal_year, period_type, trim_scale(value_usd_m), source_status, audit_status,
+                  selection_reason, version_count, sources FROM mart.financial_fact ORDER BY 1, 2, 3""",
+        """SELECT basis, fiscal_year, segment, trim_scale(revenue), trim_scale(cost_of_revenue),
+                  trim_scale(gross_profit) FROM mart.segment_annual ORDER BY 1, 2, 3""",
+        "SELECT check_name, subject, status FROM core.dq_result ORDER BY 1, 2",
+    ])
+
+
+def plan_fingerprint(conn) -> str:
+    """Hash of the baseline, its assumptions and the variance results."""
+    return hash_queries(conn, [
+        "SELECT budget_year, assumption_code, round(value, 10) FROM plan.assumption ORDER BY 1, 2",
+        """SELECT fiscal_year, period_type, metric_code, round(baseline_usd_m, 6), round(variance_usd_m, 6),
+                  variance_status, direction, review_flag FROM mart.budget_vs_actual ORDER BY 1, 2, 3""",
+        """SELECT fiscal_year, period_type, step_order, round(amount_usd_m, 6)
+           FROM mart.operating_income_bridge ORDER BY 1, 2, 3""",
+        "SELECT fiscal_year, adobe_target_low, adobe_target_high FROM mart.guidance_comparison ORDER BY 1",
+    ])
 
 
 def main() -> int:
@@ -99,7 +130,10 @@ def main() -> int:
             cur.execute("SELECT check_name, subject, detail FROM core.dq_result WHERE status = 'warn' ORDER BY 1, 2")
             for warning in cur.fetchall():
                 print("review:", *warning)
+            cur.execute("SELECT count(*) FROM plan.dq_result")
+            plan_checks = cur.fetchone()[0]
         print(f"raw facts added: {added}\nchecks: {checks}\nresult fingerprint: {fingerprint(conn)}")
+        print(f"planning checks: {plan_checks} pass\nplanning fingerprint: {plan_fingerprint(conn)}")
         return 0
     except (DataQualityError, ingest.IngestionError) as error:
         print(error, file=sys.stderr)

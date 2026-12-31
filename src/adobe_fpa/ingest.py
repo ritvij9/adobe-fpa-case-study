@@ -13,6 +13,7 @@ from psycopg2.extras import Json, execute_values
 ROOT = Path(__file__).resolve().parents[2]
 RAW_DIR = ROOT / "data" / "raw"
 CURATED_DIR = ROOT / "data" / "curated"
+GUIDANCE_FILE = ROOT / "data" / "guidance" / "external_guidance.csv"
 CIK = 796343
 FACTS_URL = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK:010d}.json"
 SCALES = {"thousands": 1_000, "millions": 1_000_000, "billions": 1_000_000_000}
@@ -77,6 +78,14 @@ def read_curated(periods: dict[tuple[int, str], tuple[str, str]]):
                               None if r["kind"] == "instant" else start, end,
                               "USD", SCALES[r["scale"]], Decimal(r["value"]), "curated", r["source_url"]))
     return filings, facts
+
+
+def read_guidance():
+    """Return Adobe's public targets in USD millions, for comparison only."""
+    with GUIDANCE_FILE.open(newline="", encoding="utf-8") as handle:
+        return [(int(r["fiscal_year"]), r["metric_code"],
+                 *(Decimal(r[k]) * SCALES[r["scale"]] / 1_000_000 for k in ("low", "high")),
+                 r["accession"], r["issued_date"], r["source_url"]) for r in csv.DictReader(handle)]
 
 
 def load(cur, filings, facts) -> int:

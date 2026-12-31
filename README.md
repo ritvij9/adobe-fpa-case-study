@@ -2,7 +2,8 @@
 
 A public-company FP&A case study built on Adobe Inc.'s financial disclosures. It is independent and
 not affiliated with Adobe. This stage loads SEC data into PostgreSQL, traces every value to the filing
-it came from, and refuses to publish results that do not reconcile.
+it came from, and refuses to publish results that do not reconcile. It then builds a modelled planning
+baseline for each year and compares it with reported results.
 
 | Period | Role | Source |
 |---|---|---|
@@ -32,7 +33,8 @@ fingerprint is identical whenever the results are.
   and links to its raw inputs. Rebuilt on each run. `core.facts_as_of(date)` returns the figures as known
   on that date.
 - `mart`: views for analysis (`financial_fact`, `quarterly`, `annual`, `segment_annual`,
-  `operating_income_ex_termination_fee`).
+  `operating_income_ex_termination_fee`, `budget_vs_actual`, `operating_income_bridge`, `guidance_comparison`).
+- `plan`: the modelled baseline, its assumptions and every input behind them. Rebuilt on each run.
 
 Selection and derivation rules are documented at the top of `sql/03_transform.sql`.
 
@@ -55,6 +57,30 @@ Selection and derivation rules are documented at the top of `sql/03_transform.sq
   add up. The largest difference found is $0.70M, so $1M separates rounding from revision. Within it, the
   original filing is used; beyond it, the latest is used and flagged. A real change of $1M or less would not be
   flagged, but every version stays in `raw`.
+
+## Planning baseline and variances
+
+**The baseline is modelled. It is not an Adobe budget**, and Adobe publishes no such budget. The variances
+demonstrate planning analysis; they say nothing about Adobe's performance against its own plans.
+
+- **Cutoff:** each baseline (FY2021–FY2026) uses only facts filed by the last day of the prior fiscal year.
+  The latest is always the Q3 10-Q, so the prior-year Q4 is estimated and never used as an actual.
+- **Rules:** one fixed set for all years, listed at the top of `sql/06_plan.sql`. They were set after the results
+  were already public, so they must not be tuned to shrink the variances.
+- **Variance:** actual less baseline. Higher revenue, profit and cash flow are favourable; so are lower costs and
+  capital expenditure. Favourable describes direction only: lower investment is not necessarily good.
+- **Zero or missing:** against a zero baseline, a non-zero actual is an `unplanned_item` with a dollar variance and no
+  percentage. If Adobe reported no such line, no variance is calculated.
+- **Review flag:** above 5% **and** above $25M. This is a project-defined management review threshold, not accounting
+  materiality. Smaller variances stay visible as `below_threshold`.
+- **Bridge:** positive amounts raise operating income. Baseline, revenue volume at the baseline margin, a rate effect
+  for each cost line, amortization and the termination fee add up exactly to reported operating income.
+- **Low confidence:** operating cash flow and capital expenditure. The FY2025 cash flow baseline is also pulled down
+  by the weak Q1 FY2024 in its base, the quarter of the $1 billion Figma fee.
+- **Adobe's targets:** annual revenue targets in `data/guidance` were issued after each cutoff. They are shown for
+  comparison and never feed the baseline. **The FY2026 comparison is provisional:** the target
+  excluded the planned Semrush acquisition, and whether actual FY2026 revenue includes any Semrush revenue has not
+  yet been verified.
 
 ## When the FY2026 10-K is filed
 
